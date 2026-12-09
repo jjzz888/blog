@@ -217,7 +217,7 @@ The kernel is still **memory-bound**: the speed limit is reading `N` floats from
 
 ## Warp shuffle benefits
 
-The lecture sums up why shuffles help in three points [1]:
+Shuffles help in three ways:
 
 - **Reduce or eliminate shared memory usage.** A shuffle moves values straight between the registers of a warp's lanes. This kernel still needs `sdata[32]` to pass warp sums between warps, but code that only needs a result per warp, or that combines warp results with atomics, needs no shared memory at all. Less shared memory per block can also let more blocks run on an SM at once.
 - **Single instruction vs. 2 or more instructions.** One `__shfl_*_sync` compiles to a single `SHFL` instruction. Swapping a value through shared memory takes at least a store, a load, and usually a barrier in between.
@@ -225,7 +225,7 @@ The lecture sums up why shuffles help in three points [1]:
 
 ## Beyond reduction: other shuffle tricks
 
-The same instructions do more than sums [1]. Four shuffle variants exist; this kernel uses only the first:
+The same instructions do more than sums. Four shuffle variants exist; this kernel uses only the first:
 
 | Intrinsic | Lane *i* receives `var` from |
 |---|---|
