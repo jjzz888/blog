@@ -8,6 +8,7 @@ categories: [cuda, gpu, notes]
 ## Table of contents
 
 - [The idea in one paragraph](#the-idea-in-one-paragraph)
+- [What is a warp](#what-is-a-warp)
 - [The code](#the-code)
 - [Line by line](#line-by-line)
 	- [Setup](#setup)
@@ -33,6 +34,15 @@ categories: [cuda, gpu, notes]
 Sum a large array into one number. Each thread first adds up many elements on its own (grid-stride loop). Then each **warp** (32 threads) combines its 32 partial sums using **warp shuffles**: threads read each other's registers directly, with no shared memory and no `__syncthreads()`. Each warp writes one result to shared memory. Warp 0 then reads those (at most 32) values and does one more shuffle reduction. Thread 0 of each block then adds its block's total to the global result with one `atomicAdd`.
 
 So the work goes: **N elements → one value per thread → one per warp → one per block → one in total.**
+
+## What is a warp
+
+A **warp** is a group of 32 consecutive threads within a block. The hierarchy is **grid → blocks → warps → threads**: you choose the grid and block sizes, and the hardware divides each block into warps.
+
+- **The split follows thread index.** Threads 0–31 of a block form warp 0, threads 32–63 form warp 1, and so on. For 2D or 3D blocks, the index used is the linear one: `x + y*blockDim.x + z*blockDim.x*blockDim.y`.
+- **Every warp belongs to exactly one block.** A warp never spans two blocks; each block starts its own warp 0.
+- **The last warp can be partial.** A 100-thread block has 4 warps, and the last one has only 4 active lanes. The hardware still schedules it as a full 32-lane warp with 28 lanes switched off, which is why block sizes should be multiples of 32.
+- **A warp is a hardware unit, not part of the launch setup.** `<<<blocks, threads>>>` sets the grid and block sizes, never the number of warps. A warp is the group of 32 threads the GPU schedules and runs together, so it matters for performance (shuffles, divergence, coalescing) even though it isn't in the launch syntax.
 
 ## The code
 
