@@ -20,6 +20,11 @@ categories: [cuda, gpu, notes]
 - [Rule of thumb: what the GPU can see](#rule-of-thumb-what-the-gpu-can-see)
 - [Block size: limits and choice](#block-size-limits-and-choice)
 - [Why this is faster than the shared-memory tree](#why-this-is-faster-than-the-shared-memory-tree)
+- [Warp shuffle benefits](#warp-shuffle-benefits)
+- [Beyond reduction: other shuffle tricks](#beyond-reduction-other-shuffle-tricks)
+	- [Broadcast a value to the whole warp](#broadcast-a-value-to-the-whole-warp)
+	- [Warp-level prefix sum (scan)](#warp-level-prefix-sum-scan)
+	- [Atomic aggregation (warp-aggregated atomics)](#atomic-aggregation-warp-aggregated-atomics)
 - [Things to watch](#things-to-watch)
 - [References](#references)
 
@@ -209,6 +214,80 @@ Both live in the **same physical GPU DRAM**. What differs is the size, who can w
 - **Little shared memory.** 32 floats per block, whatever the block size.
 
 The kernel is still **memory-bound**: the speed limit is reading `N` floats from DRAM, so the goal is to get close to peak bandwidth, and this design is built to do that.
+
+## Warp shuffle benefits
+
+The lecture sums up why shuffles help in three points [1]:
+
+- **Reduce or eliminate shared memory usage.** A shuffle moves values straight between the registers of a warp's lanes. This kernel still needs `sdata[32]` to pass warp sums between warps, but code that only needs a result per warp, or that combines warp results with atomics, needs no shared memory at all. Less shared memory per block can also let more blocks run on an SM at once.
+- **Single instruction vs. 2 or more instructions.** One `__shfl_*_sync` compiles to a single `SHFL` instruction. Swapping a value through shared memory takes at least a store, a load, and usually a barrier in between.
+- **Reduce level of explicit synchronization.** The lanes named in the mask are synchronized by the shuffle itself, so the warp-level steps need no `__syncthreads()`. A 256-thread shared-memory tree needs 8 barriers; this kernel needs one, only to pass results between warps.
+
+## Beyond reduction: other shuffle tricks
+
+The same instructions do more than sums [1]. Four shuffle variants exist; this kernel uses only the first:
+
+| Intrinsic | Lane *i* receives `var` from |
+|---|---|
+| `__shfl_down_sync(mask, var, delta)` | lane *i* + `delta` (own value if out of range) |
+| `__shfl_up_sync(mask, var, delta)` | lane *i* − `delta` (own value if out of range) |
+| `__shfl_xor_sync(mask, var, laneMask)` | lane *i* XOR `laneMask` (butterfly pattern) |
+| `__shfl_sync(mask, var, srcLane)` | lane `srcLane` (the same lane for everyone) |
+
+### Broadcast a value to the whole warp
+
+```cuda
+// every lane gets lane 0's copy of x, in one instruction
+x = __shfl_sync(0xFFFFFFFF, x, 0);
+```
+
+- **Use it when one lane computes or loads something the whole warp needs**, e.g. lane 0 reads a row offset or does an `atomicAdd`, and the other 31 lanes need the answer. No shared memory, no barrier.
+- **Related trick: all-lanes reduction.** Swap `__shfl_down_sync` for `__shfl_xor_sync` in the reduction loop, and every lane ends with the full warp sum, not just lane 0. That saves the extra broadcast when all lanes need the total (e.g. to normalize in softmax):
+
+```cuda
+for (int offset = 16; offset > 0; offset >>= 1)
+    val += __shfl_xor_sync(0xFFFFFFFF, val, offset);   // all 32 lanes now hold the sum
+```
+
+### Warp-level prefix sum (scan)
+
+```cuda
+// inclusive scan: lane i ends with val[0] + val[1] + ... + val[i]
+for (int offset = 1; offset < 32; offset <<= 1) {
+    float n = __shfl_up_sync(0xFFFFFFFF, val, offset);
+    if (lane >= offset) val += n;   // lanes below offset have no partner, keep their value
+}
+```
+
+- **Offsets grow 1, 2, 4, 8, 16:** five steps, like the reduction, but every lane keeps a useful result.
+- **Every lane must still call the shuffle.** The `if` only guards the add, not the `__shfl_up_sync`, so the full mask stays valid.
+- **Exclusive scan** (sum of lanes 0…*i*−1) is the inclusive result minus the lane's own original value.
+- **Used for:** stream compaction, radix sort, histogram offsets, and as the warp step of a block-wide or device-wide scan.
+
+### Atomic aggregation (warp-aggregated atomics)
+
+Problem: many threads each need a unique slot in an output array, e.g. a filter that keeps only some elements. One `atomicAdd(&count, 1)` per thread means many atomics on the same address, which run one after another. Instead, one lane per warp does a single atomic for the whole warp:
+
+```cuda
+__device__ int atomicAggInc(int *ctr) {
+    unsigned active = __activemask();          // lanes that reached this call
+    int leader = __ffs(active) - 1;            // lowest active lane
+    int lane   = threadIdx.x % warpSize;
+    int res;
+    if (lane == leader)
+        res = atomicAdd(ctr, __popc(active));  // reserve one slot per active lane, once
+    res = __shfl_sync(active, res, leader);    // broadcast the base index from the leader
+    return res + __popc(active & ((1u << lane) - 1));   // + number of active lanes below me
+}
+
+// usage in a filter kernel
+if (x[i] > threshold) out[atomicAggInc(&count)] = x[i];
+```
+
+- **`__activemask()`** gives the lanes currently running this code (inside the `if`, only those whose element passed).
+- **`__popc`** counts set bits: `__popc(active)` is how many slots the warp needs; `__popc(active & lanes-below-me)` is this lane's rank among them.
+- **The shuffle broadcast** is what makes this work: the leader's `atomicAdd` result is shared with the other lanes in one instruction.
+- **Effect:** up to 32× fewer atomics on the counter. Recent compilers sometimes do this automatically for simple cases, but writing it out shows the pattern and works when they don't.
 
 ## Things to watch
 
