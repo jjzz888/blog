@@ -97,7 +97,7 @@ How they connect at run time:
 
 As a CPU comparison, a stream is like a **task queue** and a kernel is one task in it. Blocks, warps and threads are the workers and SIMD lanes that carry out a single task. Several queues let the GPU work on several tasks at once, but how each task is split up is decided by its launch configuration and the hardware, not by the stream.
 
-For the API details, see [Stream Management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html) in the CUDA Runtime API reference and [CUDA Programming Guide §2.5 Asynchronous Execution](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html).
+For the API details, see [Stream Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html) in the CUDA Runtime API reference and [CUDA Programming Guide §2.5 Asynchronous Execution](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html).
 
 ## Pinned memory
 
@@ -164,7 +164,7 @@ Pinning has costs:
 - **Slow allocation.** Allocating pinned memory is slow and can wait for the whole device (see [Blocking vs non-blocking streams](#blocking-vs-non-blocking-streams)). Allocate it once, up front, and reuse it rather than allocating per transfer.
 - **Less memory for the OS.** Pinned pages are taken out of the OS's pageable pool, and pinning too much slows down the rest of the system. Pin only the buffers you actually transfer.
 
-For the API details, see [Memory Management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html) in the CUDA Runtime API reference. NVIDIA's [*How to Optimize Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-optimize-data-transfers-cuda-cc/) compares pageable and pinned transfers.
+For the API details, see [Memory Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html) in the CUDA Runtime API reference. NVIDIA's [*How to Optimize Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-optimize-data-transfers-cuda-cc/) compares pageable and pinned transfers.
 
 ## Pipelining copies and kernels
 
@@ -271,7 +271,7 @@ You might expect `kernelD` to start as soon as `kernelA` finishes, since both ar
 
 ### Per-thread default stream
 
-CUDA 7 added an alternative: **each CPU thread gets its own default stream**, which behaves like an ordinary stream, with no GPU-wide barrier. Two threads launching "default stream" work can then overlap.
+The alternative is that **each CPU thread gets its own default stream**, which behaves like an ordinary stream, with no GPU-wide barrier. Two threads launching "default stream" work can then overlap.
 
 It's turned on per compilation unit, with `nvcc --default-stream per-thread`, or by defining `CUDA_API_PER_THREAD_DEFAULT_STREAM` before including any CUDA header. Either stream can also be named explicitly with the handles `cudaStreamLegacy` and `cudaStreamPerThread`.
 
@@ -299,11 +299,11 @@ Streams you create come in two kinds. The difference is only **whether they take
 
 Use non-blocking streams (or compile with `--default-stream per-thread`) in multi-stream pipelines, so a stray default-stream call from your code or a library can't serialize everything.
 
-Some API calls also synchronize implicitly, regardless of stream kind. For example, `cudaFree` and pinned host allocation can wait for the whole device. In a pipeline, prefer the stream-ordered allocator (`cudaMallocAsync` / `cudaFreeAsync`) and allocate up front. The exact rules are listed in [Stream synchronization behavior](https://docs.nvidia.com/cuda/cuda-runtime-api/stream-sync-behavior.html).
+Some API calls can also synchronize implicitly, whatever the stream kind. In practice, `cudaFree` and pinned host allocation can wait for all work on the device. In a pipeline, prefer the stream-ordered allocator (`cudaMallocAsync` / `cudaFreeAsync`) and allocate up front. The docs don't list every such call, so if a pipeline stalls unexpectedly, look for one in a profiler timeline. The default-stream rules are in [Stream synchronization behavior](https://docs.nvidia.com/cuda/cuda-runtime-api/stream-sync-behavior.html).
 
 ## Stream priorities
 
-A stream can be given a **priority** when it is created. Priority only matters when **kernels from several streams compete for SMs**. When SMs free up, the block scheduler tries to start blocks of kernels in high-priority streams before blocks of kernels in low-priority streams. Copies are not affected.
+A stream can be given a **priority** when it is created. Priority only matters when **kernels from several streams compete for SMs**. When SMs free up, the block scheduler tries to start blocks of kernels in high-priority streams before blocks of kernels in low-priority streams. Priority is only a hint, and it applies mainly to kernels: copies may ignore it.
 
 Priority does **not preempt**. Blocks that are already running are not stopped to make room, so a high-priority kernel still waits for running blocks to finish. What it gets is the next free SMs, instead of waiting behind every remaining block of a big low-priority kernel. A typical use is a small, latency-sensitive kernel running next to a long background kernel.
 
@@ -345,7 +345,7 @@ How early it gets in depends on `longKernel`:
 
 A priority outside the range is clamped to the nearest valid value. The CPU-side calls, the stream's ordering and the rules for the default stream are all unchanged. Only the order in which waiting blocks get SMs differs.
 
-For the API details, see [Stream Management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html) in the CUDA Runtime API reference.
+For the API details, see [Stream Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html) in the CUDA Runtime API reference.
 
 ## Streams on multiple GPUs
 
@@ -360,7 +360,7 @@ For the API details, see [Stream Management](https://docs.nvidia.com/cuda/cuda-r
 - **Several host threads can share one GPU.** Each thread sets the same device and queues work into its own streams. The GPU sees one context, so work from different threads can run concurrently on it.
 - **One host thread can manage several GPUs**, switching between them with `cudaSetDevice`, as in the example below.
 
-This only chooses *which GPU* a call targets. It doesn't replace OpenMP, MPI or similar tools: creating host threads, running processes across nodes, and moving data between processes are still their job. A common layout is one MPI rank (or OpenMP thread) per GPU, each calling `cudaSetDevice` once at startup. See [Device management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__DEVICE.html) in the Runtime API.
+This only chooses *which GPU* a call targets. It doesn't replace OpenMP, MPI or similar tools: creating host threads, running processes across nodes, and moving data between processes are still their job. A common layout is one MPI rank (or OpenMP thread) per GPU, each calling `cudaSetDevice` once at startup. See [Device management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__DEVICE.html) in the Runtime API.
 
 A stream stays tied to its GPU for its whole life, and each GPU has its own default stream. Launching a kernel into a stream that belongs to another GPU fails, so you switch the current device before launching:
 
@@ -413,10 +413,10 @@ How streams on different GPUs interact:
 
 - **No implicit synchronization across GPUs.** The legacy default stream's barrier only applies within one GPU. GPU 0's default stream never waits for GPU 1's streams.
 - **Explicit ordering uses [events](#events).** `cudaStreamWaitEvent` works across devices, so GPU 1's stream can wait for a point in GPU 0's stream without blocking the CPU (example below).
-- **Events belong to a device too**: the one that was current when the event was created. `cudaEventRecord` fails if the event and the stream belong to different GPUs, and `cudaEventElapsedTime` fails if its two events do. Waiting on or checking an event works whatever the current device is: `cudaStreamWaitEvent`, `cudaEventSynchronize` and `cudaEventQuery` all accept an event from another GPU. That is why the example below creates and records the event while GPU 0 is current, and GPU 1's stream can still wait on it.
+- **Events belong to a device too**: the one that was current when the event was created. `cudaEventRecord` fails if the event and the stream belong to different GPUs. Waiting on or checking an event works whatever the current device is: `cudaStreamWaitEvent`, `cudaEventSynchronize` and `cudaEventQuery` all accept an event from another GPU. That is why the example below creates and records the event while GPU 0 is current, and GPU 1's stream can still wait on it.
 - **Waiting on the CPU is per device.** `cudaDeviceSynchronize()` waits only for the current GPU. To wait for all of them, loop over the devices.
 - **Data between GPUs** goes over NVLink or PCIe peer-to-peer, with `cudaMemcpyPeerAsync`, or with managed memory by prefetching or faulting pages to the GPU that needs them. When each GPU works on its own slice of a managed array, giving each slice `cudaMemAdviseSetPreferredLocation` for its GPU stops pages from bouncing between GPUs.
-- **Peer access must be enabled for direct transfers.** `cudaDeviceCanAccessPeer` checks whether two GPUs can reach each other, and `cudaDeviceEnablePeerAccess` turns it on from the current device to the peer (one direction per call). With it on, `cudaMemcpyPeerAsync` goes straight over NVLink or PCIe, and kernels can read and write the peer GPU's memory through its pointers. Without it, the copy still works but is staged through host memory. See [Peer device memory access](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__PEER.html).
+- **Peer access must be enabled for direct transfers.** `cudaDeviceCanAccessPeer` checks whether two GPUs can reach each other, and `cudaDeviceEnablePeerAccess` turns it on from the current device to the peer (one direction per call). With it on, `cudaMemcpyPeerAsync` goes straight over NVLink or PCIe, and kernels can read and write the peer GPU's memory through its pointers. Without it, the copy still works but is staged through host memory. See [Peer device memory access](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__PEER.html).
 
 **Peer-to-peer copies in code.** A direct copy between peers, with no staging through host memory, is called a **GPUDirect P2P** transfer. Peer access is enabled per direction, from the GPU that will do the accessing:
 
@@ -504,7 +504,7 @@ cudaEventDestroy(stop);
 
 Waiting on `stop` alone is enough: `start` is in the same stream, so it always completes first. `cudaStreamSynchronize(stream)` would also work here, because nothing comes after `stop`. But the event wait stops at that one point, so if more work were queued after `stop`, the CPU could read the timing without waiting for it. If the CPU has other things to do, it can instead call `cudaEventQuery(stop)` now and then, and read the time once that returns `cudaSuccess`.
 
-For the API details, see [Event Management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html) in the CUDA Runtime API reference.
+For the API details, see [Event Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EVENT.html) in the CUDA Runtime API reference.
 
 ## Host functions in a stream
 
@@ -551,7 +551,7 @@ Compared with the CPU-side waits:
 | `cudaStreamQuery` / `cudaEventQuery`             | Your thread, checking now and then    | No, but it must keep checking   |
 | `cudaLaunchHostFunc`                             | Nobody; the driver calls the function | No                              |
 
-For the API details, see [Execution Control](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EXECUTION.html) in the CUDA Runtime API reference and [CUDA Programming Guide §2.5 Asynchronous Execution](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html).
+For the API details, see [Execution Control](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EXECUTION.html) in the CUDA Runtime API reference and [CUDA Programming Guide §2.5 Asynchronous Execution](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html).
 
 ## Streams and Unified Memory
 
@@ -600,7 +600,7 @@ Which cases the driver defers is a heuristic that can vary from driver to driver
 
 1. NVIDIA / OLCF (Oak Ridge Leadership Computing Facility), *CUDA Training Series*, Session 7: CUDA Concurrency, and Session 10: Multithreading and CUDA Concurrency. Lecture videos: [YouTube playlist](https://youtube.com/playlist?list=PL6RdenZrxrw-zNX7uuGppWETdxt_JxdMj). Slides and recordings: [OLCF CUDA Training Series page](https://www.olcf.ornl.gov/cuda-training-series/).
 2. NVIDIA, *CUDA Programming Guide*, [§2.5 Asynchronous Execution](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html). Streams, events, synchronization, and when work can overlap.
-3. NVIDIA, *CUDA Runtime API*, [Stream Management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html), [Event Management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html) and [Stream synchronization behavior](https://docs.nvidia.com/cuda/cuda-runtime-api/stream-sync-behavior.html). Legacy and per-thread default streams, blocking and non-blocking streams, and implicit synchronization.
+3. NVIDIA, *CUDA Runtime API*, [Stream Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html), [Event Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EVENT.html) and [Stream synchronization behavior](https://docs.nvidia.com/cuda/cuda-runtime-api/stream-sync-behavior.html). Legacy and per-thread default streams, blocking and non-blocking streams, and implicit synchronization.
 4. NVIDIA Developer Blog, [*GPU Pro Tip: CUDA 7 Streams Simplify Concurrency*](https://developer.nvidia.com/blog/gpu-pro-tip-cuda-7-streams-simplify-concurrency/). The per-thread default stream.
 5. NVIDIA Developer Blog, [*How to Overlap Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-overlap-data-transfers-cuda-cc/). Overlapping copies and kernels with streams and pinned memory.
 6. NVIDIA Developer Blog, [*How to Optimize Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-optimize-data-transfers-cuda-cc/). Pageable vs pinned host memory and transfer bandwidth.
@@ -608,7 +608,7 @@ Which cases the driver defers is a heuristic that can vary from driver to driver
 
 ## Appendix: CUDA API in this note
 
-Every CUDA function, type, flag and constant the note uses, grouped by what it does. For the full details, see the [CUDA Runtime API](https://docs.nvidia.com/cuda/cuda-runtime-api/modules.html) reference, whose modules match these groups.
+Every CUDA function, type, flag and constant the note uses, grouped by what it does. For the full details, see the [CUDA Runtime API](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/apis.html) reference, whose modules match these groups.
 
 **Streams**
 
