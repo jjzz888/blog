@@ -1,7 +1,7 @@
 ---
 layout: post
 title: "CUDA Series: Warp Shuffle Reduction"
-date: 2026-12-09 00:00:00 +0800
+date: 2026-12-09 12:00:00 +0800
 categories: [cuda, gpu, notes]
 ---
 
