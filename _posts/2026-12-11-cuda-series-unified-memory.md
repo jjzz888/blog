@@ -32,7 +32,7 @@ So managed memory is how you get Unified Memory. Today the term "Unified Memory"
 
 ## Unified Memory as a virtual memory system
 
-Strictly speaking, **virtual memory is the mechanism** (address translation, page tables, page faults; see [Appendix: Virtual memory terms](#appendix-virtual-memory-terms)) and **Unified Memory is the programming model** built on top of it (one pointer, usable everywhere, kept coherent). Under the hood, on Pascal+ Linux, Unified Memory is implemented as a **virtual memory system that spans the CPU and the GPU**. It has all the classic ingredients:
+Strictly speaking, **virtual memory is the mechanism** (address translation, page tables, page faults; see [Appendix: Virtual memory terms](#appendix-virtual-memory-terms)) and **Unified Memory is the programming model** built on top of it (one pointer, usable everywhere, kept coherent). Under the hood, on Linux, Unified Memory is implemented as a **virtual memory system that spans the CPU and the GPU**. It has all the classic ingredients:
 
 | Virtual memory feature | In Unified Memory |
 |---|---|
@@ -54,9 +54,9 @@ GPU memory behaves like a cache for a larger address space that lives in system 
 
 ### How it varies by platform and generation
 
-- **Kepler/Maxwell (pre-Pascal) and Windows today.** There are shared virtual addresses through [UVA](#uva-unified-virtual-addressing) (Unified Virtual Addressing), but **no demand paging** on the GPU: managed data is bulk-copied at kernel launch, and the CPU can't touch it while a kernel runs. That's shared addressing without real virtual-memory behavior.
-- **Pascal+ on Linux.** A true demand-paged virtual memory system. The CUDA driver's [UVM](#uvm-unified-virtual-memory-driver) (Unified Virtual Memory) component manages the GPU side and keeps it consistent with the CPU side.
-- **[HMM](#hmm-heterogeneous-memory-management) (CUDA 12.2+, Linux).** Unified Memory is integrated with the **Linux kernel's own virtual memory**, so even plain `malloc` memory participates.
+- **Windows.** There are shared virtual addresses through [UVA](#uva-unified-virtual-addressing) (Unified Virtual Addressing), but **no demand paging** on the GPU: managed data is bulk-copied at kernel launch, and the CPU can't touch it while a kernel runs. That's shared addressing without real virtual-memory behavior.
+- **Linux.** A true demand-paged virtual memory system, on every GPU the current CUDA toolkit supports. The CUDA driver's [UVM](#uvm-unified-virtual-memory-driver) (Unified Virtual Memory) component manages the GPU side and keeps it consistent with the CPU side.
+- **[HMM](#hmm-heterogeneous-memory-management) (Linux).** Unified Memory is integrated with the **Linux kernel's own virtual memory**, so even plain `malloc` memory participates.
 - **[Grace Hopper / Grace Blackwell](#grace-hopper--grace-blackwell) (ATS + NVLink-C2C, the chip-to-chip link).** The GPU uses the **operating system's own page tables** directly. Here Unified Memory isn't a separate virtual memory layered on top: it **is** the OS virtual memory, shared by the CPU and the GPU.
 
 The trend over time is clear. Unified Memory started as a copying convenience and became an independent GPU virtual memory system. On newer hardware it's merging into the single, OS-managed virtual memory that the CPU and the GPU share.
@@ -84,7 +84,7 @@ printf("%f\n", data[0]);              // CPU reads directly
 cudaFree(data);
 ```
 
-The `cudaDeviceSynchronize()` is required. Kernel launches are asynchronous, so without it the CPU could read results before the kernel has written them. On systems with limited support, touching managed memory while a kernel runs even causes a segmentation fault.
+The `cudaDeviceSynchronize()` is required. Kernel launches are asynchronous, so without it the CPU could read results before the kernel has written them. On systems with limited support (Windows), touching managed memory while a kernel runs even causes a segmentation fault.
 
 For a global variable, the `__managed__` qualifier gives the same behavior without an allocation call:
 
@@ -107,7 +107,7 @@ cudaMallocManaged(&data, size);       // 2. the address it holds  3. the physica
 2. **The address stored in `data`** is a virtual address in the **unified virtual address space** shared by the CPU and the GPU. The same numeric value works in host code and in a kernel.
 3. **The physical memory behind that address** is not fixed. Each page lives in CPU RAM **or** GPU memory at any given moment, and the driver moves pages when they're touched or prefetched. The address never changes.
 
-On Pascal+ Linux, `cudaMallocManaged` usually only reserves the virtual range. Physical pages are created **on first touch**, wherever that touch happens:
+On Linux, `cudaMallocManaged` usually only reserves the virtual range. Physical pages are created **on first touch**, wherever that touch happens:
 
 ```cpp
 cudaMallocManaged(&data, size);  // virtual range reserved, no physical pages yet
@@ -139,9 +139,7 @@ init_on_cpu(data);                 // pages now live in CPU memory
 kernel<<<grid, block>>>(data);     // each first touch: fault → migrate → replay
 ```
 
-It's a **mechanism, not an API**. You never call it. On Pascal+ Linux it's simply how Unified Memory works whenever a processor touches managed memory (or `malloc` memory under HMM/ATS) that it doesn't hold. Plain `cudaMalloc` memory never faults and migrates: it always lives on the GPU.
-
-**What it replaced.** Kepler/Maxwell GPUs couldn't fault, so the driver copied **all** managed data to the GPU at every kernel launch. Allocations had to fit in GPU memory, and the CPU couldn't touch managed data while a kernel ran. Pascal's GPU page faulting made on-demand migration possible: only touched pages move, which is what enables oversubscription.
+It's a **mechanism, not an API**. You never call it. On Linux it's simply how Unified Memory works whenever a processor touches managed memory (or `malloc` memory under HMM/ATS) that it doesn't hold. Plain `cudaMalloc` memory never faults and migrates: it always lives on the GPU.
 
 ### What happens on a fault
 
@@ -173,7 +171,7 @@ Steps 2–7 are where the "tens of microseconds per fault batch" in the costs be
 - **The cost lands inside the kernel**, on the critical path, instead of overlapping with compute.
 - **[Thrashing](#thrashing)** when the CPU and GPU take turns touching the same pages, or when the working set doesn't fit in GPU memory.
 
-**Is it still useful today?** On x86 + PCIe it's essential: it's what makes managed memory, HMM, oversubscription and models like `nvc++ -stdpar` correct. On Grace Hopper / Grace Blackwell it matters much less, because the GPU can read CPU memory directly over coherent [NVLink-C2C](#cache-coherent-nvlink-c2c), and the driver can migrate hot pages based on hardware **[access counters](#access-counters)** (Volta+) instead of faults. On Windows, managed memory has no on-demand faulting at all.
+**Is it still useful today?** On x86 + PCIe it's essential: it's what makes managed memory, HMM, oversubscription and models like `nvc++ -stdpar` correct. On Grace Hopper / Grace Blackwell it matters much less, because the GPU can read CPU memory directly over coherent [NVLink-C2C](#cache-coherent-nvlink-c2c), and the driver can migrate hot pages based on hardware **[access counters](#access-counters)** instead of faults. On Windows, managed memory has no on-demand faulting at all.
 
 ## Prefetching
 
@@ -331,7 +329,7 @@ To check which advice is in effect on a range, use `cudaMemRangeGetAttribute` (f
 
 ## System-wide atomics
 
-Pascal+ on Linux lets the CPU and a running kernel touch the same managed memory **at the same time**. When both sides do a read-modify-write on the same word, each update must be atomic with respect to **both** processors. Otherwise updates get lost. That's what **system-scope atomics** guarantee.
+On Linux, the CPU and a running kernel can touch the same managed memory **at the same time**. When both sides do a read-modify-write on the same word, each update must be atomic with respect to **both** processors. Otherwise updates get lost. That's what **system-scope atomics** guarantee.
 
 For the API details, see [Atomic Functions](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#atomic-functions) in the CUDA C++ Programming Guide, and [CUDA Programming Guide §4.1 Unified Memory](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/unified-memory.html) for which systems support concurrent access.
 
@@ -360,7 +358,7 @@ void foo() {
     *addr = 0;
 
     mykernel<<<grid, block>>>(addr);        // launch returns immediately
-    __sync_fetch_and_add(addr, 10);         // CPU atomic (GCC builtin), runs while the kernel runs
+    std::atomic_ref<int>(*addr).fetch_add(10);  // CPU atomic (C++20), runs while the kernel runs
     cudaDeviceSynchronize();
 
     // *addr == 10 * (number of GPU threads) + 10: no update lost
@@ -368,11 +366,11 @@ void foo() {
 }
 ```
 
-The key detail is that the kernel launch is **asynchronous**, so the CPU's atomic really does overlap with the GPU's. On Kepler/Maxwell, or on Windows today, this code can't work. The CPU isn't allowed to touch managed memory while a kernel runs (it segfaults), and system-scope atomics don't exist before Pascal. The `concurrentManagedAccess` device attribute tells you whether concurrent access is supported.
+The key detail is that the kernel launch is **asynchronous**, so the CPU's atomic really does overlap with the GPU's. On Windows this code can't work: the CPU isn't allowed to touch managed memory while a kernel runs (it segfaults). The `concurrentManagedAccess` device attribute tells you whether concurrent access is supported.
 
 ### How it's implemented: NVLink vs PCIe
 
-- **NVLink: native hardware atomics.** The NVLink protocol carries atomic operations, so one processor can perform an atomic directly on memory that lives on the other side, with no migration. Examples are POWER9 + V100 (CPU–GPU NVLink) and, today, [Grace Hopper / Grace Blackwell](#grace-hopper--grace-blackwell) over coherent [NVLink-C2C](#cache-coherent-nvlink-c2c).
+- **NVLink: native hardware atomics.** The NVLink protocol carries atomic operations, so one processor can perform an atomic directly on memory that lives on the other side, with no migration. The main example today is [Grace Hopper / Grace Blackwell](#grace-hopper--grace-blackwell) over coherent [NVLink-C2C](#cache-coherent-nvlink-c2c).
 - **PCIe: software-assisted.** On [x86 + PCIe](#x86--pcie-machines), the GPU generally can't do an atomic on CPU memory that is coherent with the CPU's own atomics. For managed memory, the UVM driver gets correctness through the [fault machinery](#on-demand-faulting) instead: a page has only one writable home at a time, so the processor doing the atomic faults, the page is unmapped on the other side and migrated, and the atomic then runs on **local** memory.
 
 The PCIe path is correct but **slow under contention**. Each change of owner costs a fault plus a migration, roughly tens of microseconds, and a hot counter used by both sides [ping-pongs](#thrashing) between CPU and GPU. PCIe does define AtomicOps (FetchAdd, Swap, CAS), but platform support is uneven. The `hostNativeAtomicSupported` device attribute (`cudaDevAttrHostNativeAtomicSupported`) reports whether the GPU can do native atomics on host memory over the link.
@@ -387,14 +385,14 @@ An atomic only guarantees that **one word** is updated without loss. If the GPU 
 
 - **Prototyping and porting CPU code.** You can get code running on the GPU without restructuring every data movement first.
 - **Complex, pointer-heavy data structures** such as linked lists, trees and graphs, where deep-copying to the device is painful.
-- **Datasets larger than GPU memory.** Oversubscription (Pascal+, Linux) lets you run instead of failing. RAPIDS (cuDF, and RMM, the RAPIDS Memory Manager), for example, offers a managed-memory resource for this.
+- **Datasets larger than GPU memory.** Oversubscription (Linux) lets you run instead of failing. RAPIDS (cuDF, and RMM, the RAPIDS Memory Manager), for example, offers a managed-memory resource for this.
 - **Higher-level models built on it.** `nvc++ -stdpar` (the parallel algorithms of standard ISO C++ running on the GPU; ISO is the International Organization for Standardization) and OpenACC's managed mode rely on managed memory or HMM so plain C++ data just works.
 - **Grace Hopper / Grace Blackwell systems**, where coherent hardware ([NVLink-C2C](#cache-coherent-nvlink-c2c) + [ATS](#ats-address-translation-services)) makes the convenience nearly free.
 
 ## Where explicit memory is still preferred
 
 - **Performance-critical production code** on [x86 + PCIe machines](#x86--pcie-machines) (see [why](#why-explicit-memory-is-preferred-on-x86--pcie) below). Deep learning frameworks (PyTorch, JAX), NCCL (NVIDIA Collective Communications Library) and most hand-tuned HPC (high-performance computing) kernels use explicit `cudaMalloc` / `cudaMallocAsync` and async copies overlapped with compute. That gives predictable performance with no surprise page faults.
-- **Windows.** UM still uses the pre-Pascal behavior there: no oversubscription and no concurrent CPU/GPU access.
+- **Windows.** Unified Memory has only limited support there: no demand paging, no oversubscription and no concurrent CPU/GPU access.
 - **Data that moves back and forth a lot.** Fault-driven migration costs tens of microseconds per batch, and thrashing (pages ping-ponging between CPU and GPU) can be far slower than a planned copy.
 
 A common middle ground is to keep managed memory but add [hints](#memory-advice-hints) and [prefetches](#prefetching) where performance matters:
@@ -478,7 +476,7 @@ The hardware can't complete the access, so:
 3. The driver **migrates** the page over PCIe or NVLink and **updates the page table**.
 4. The access is **replayed** and now succeeds.
 
-A fault here isn't a bug or a crash. It's a normal signal meaning "this data isn't here yet, go get it." The program never sees it and only feels the delay, often tens of microseconds per batch of faults. GPU page faulting was introduced with Pascal; earlier GPUs couldn't fault, which is why they had no demand paging or oversubscription.
+A fault here isn't a bug or a crash. It's a normal signal meaning "this data isn't here yet, go get it." The program never sees it and only feels the delay, often tens of microseconds per batch of faults.
 
 
 ### Eviction
@@ -522,11 +520,11 @@ In a **NUMA** system, memory is split into **nodes**, each attached to a particu
 - **Multi-socket x86 servers.** Each CPU socket has its own RAM, and reaching the other socket's RAM crosses the link between sockets. A GPU in a PCIe slot wired to socket 0 is "closer" to socket 0's memory.
 - **Grace Hopper / Grace Blackwell.** Linux sees the CPU memory (LPDDR5X, low-power DDR, i.e. double data rate, memory) and the GPU memory (HBM) as separate NUMA nodes of one system.
 
-For Unified Memory this matters when data moves to "the CPU": which node it lands on affects bandwidth. That's why CUDA 13's `cudaMemLocation` can name a specific host NUMA node (`cudaMemLocationTypeHostNuma`) or the calling thread's node (`cudaMemLocationTypeHostNumaCurrent`), not only "the host".
+For Unified Memory this matters when data moves to "the CPU": which node it lands on affects bandwidth. That's why `cudaMemLocation` can name a specific host NUMA node (`cudaMemLocationTypeHostNuma`) or the calling thread's node (`cudaMemLocationTypeHostNumaCurrent`), not only "the host".
 
 ### Access counters
 
-Volta and later GPUs have hardware **access counters** that count how often the GPU touches memory it reaches through a **remote mapping**, i.e. memory that physically lives elsewhere and is read without faulting. When a region's count crosses a threshold, the GPU notifies the UVM driver, which can then migrate those hot pages into GPU memory.
+NVIDIA GPUs have hardware **access counters** that count how often the GPU touches memory it reaches through a **remote mapping**, i.e. memory that physically lives elsewhere and is read without faulting. When a region's count crosses a threshold, the GPU notifies the UVM driver, which can then migrate those hot pages into GPU memory.
 
 The difference from on-demand faulting is what triggers migration: **how much** memory is used rather than the **first touch**. Cold or rarely used data stays where it is and is accessed remotely, and only hot data moves. It's used mainly on systems where the GPU can access CPU memory directly, such as Grace Hopper with ATS.
 
@@ -562,7 +560,7 @@ Most workstations, gaming PCs, cloud GPU instances and DGX-style servers built o
 These are NVIDIA **superchips**: a CPU and one or more GPUs in a single package.
 
 - **Grace** is the **CPU**: NVIDIA's Arm-based processor (72 Neoverse V2 cores).
-- **Hopper** (H100/H200) or **Blackwell** (B200) is the **GPU**. GH200 pairs one Grace with one Hopper. GB200 pairs one Grace with two Blackwells.
+- **Hopper** (H100/H200) or **Blackwell** (B200/B300) is the **GPU**. GH200 pairs one Grace with one Hopper. GB200 and GB300 pair one Grace with two Blackwell GPUs. The next generation, Vera Rubin, keeps the same CPU + GPU + NVLink-C2C design.
 - The CPU and GPU are joined by [NVLink-C2C](#cache-coherent-nvlink-c2c) instead of PCIe, and the GPU translates addresses through [ATS](#ats-address-translation-services).
 
 Each side keeps its own physical memory, so there are two pools:
@@ -570,7 +568,7 @@ Each side keeps its own physical memory, so there are two pools:
 | Memory | Attached to | Type | Rough capacity | Rough bandwidth |
 |---|---|---|---|---|
 | CPU memory | Grace (CPU) | **LPDDR5X** (low-power DDR, soldered on the package) | up to ~480 GB | ~500 GB/s to the CPU, ~450 GB/s each way to the GPU over C2C |
-| GPU memory | Hopper / Blackwell (GPU) | **HBM** (HBM3 / HBM3e) | ~96–192 GB per GPU | ~4–8 TB/s |
+| GPU memory | Hopper / Blackwell (GPU) | **HBM** (HBM3 / HBM3e) | ~96–288 GB per GPU | ~4–8 TB/s |
 
 LPDDR5X is the CPU's main system memory, the counterpart of the DDR5 DIMMs on an x86 server. Linux exposes the two pools as separate [NUMA](#numa-non-uniform-memory-access) nodes.
 
@@ -593,13 +591,13 @@ Because it's software running on the CPU, every fault it services costs interrup
 
 ### UVA (Unified Virtual Addressing)
 
-**UVA** (CUDA 4.0+, 64-bit) puts host memory and the memory of every GPU into **one virtual address space**, so no two allocations share an address. The runtime can therefore tell from a pointer value alone where it points. For example, `cudaMemcpy` with `cudaMemcpyDefault` works out the copy direction by itself, and pinned host memory has the same pointer on the host and the device.
+**UVA** puts host memory and the memory of every GPU into **one virtual address space**, so no two allocations share an address. The runtime can therefore tell from a pointer value alone where it points. For example, `cudaMemcpy` with `cudaMemcpyDefault` works out the copy direction by itself, and pinned host memory has the same pointer on the host and the device.
 
-UVA is only about **addresses**. It doesn't move data, and a `cudaMalloc` pointer still can't be dereferenced on the CPU. Unified Memory builds on it: managed pointers live in this same address space, and the driver adds migration on top. That's why pre-Pascal GPUs and Windows have UVA but no demand paging.
+UVA is only about **addresses**. It doesn't move data, and a `cudaMalloc` pointer still can't be dereferenced on the CPU. Unified Memory builds on it: managed pointers live in this same address space, and the driver adds migration on top. That's why Windows has UVA but no demand paging.
 
 ### HMM (Heterogeneous Memory Management)
 
-**HMM** is a Linux kernel feature that lets device drivers **mirror a process's CPU page tables into a device's page tables**. NVIDIA uses it (CUDA 12.2+, with a recent kernel and NVIDIA's open GPU kernel modules) so that ordinary system memory (`malloc`, `new`, stack variables, memory-mapped files) can be used directly in kernels on regular [x86 + PCIe machines](#x86--pcie-machines).
+**HMM** is a Linux kernel feature that lets device drivers **mirror a process's CPU page tables into a device's page tables**. NVIDIA uses it (with a recent Linux kernel and NVIDIA's open GPU kernel modules) so that ordinary system memory (`malloc`, `new`, stack variables, memory-mapped files) can be used directly in kernels on regular [x86 + PCIe machines](#x86--pcie-machines).
 
 It's the software counterpart of [ATS](#ats-address-translation-services). The result is the same, since any CPU pointer works on the GPU, but it's achieved with page faults and migration through the UVM driver rather than direct hardware translation. The costs of [on-demand faulting](#on-demand-faulting) therefore still apply.
 
@@ -607,8 +605,8 @@ It's the software counterpart of [ATS](#ats-address-translation-services). The r
 
 1. NVIDIA / OLCF (Oak Ridge Leadership Computing Facility), *CUDA Training Series*, Session 6: Managed Memory. Lecture videos: [YouTube playlist](https://youtube.com/playlist?list=PL6RdenZrxrw-zNX7uuGppWETdxt_JxdMj). Slides and recordings: [OLCF CUDA Training Series page](https://www.olcf.ornl.gov/cuda-training-series/).
 2. NVIDIA, *CUDA Programming Guide*, [§2.6 Unified and System Memory](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/understanding-memory.html). Definitions of unified and managed memory, and system-allocated memory under HMM/ATS.
-3. NVIDIA, *CUDA Programming Guide*, [§4.1 Unified Memory](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/unified-memory.html). Full vs limited support (`concurrentManagedAccess`, Windows, pre-Pascal), page migration, and performance hints (`cudaMemAdvise`, `cudaMemPrefetchAsync`).
+3. NVIDIA, *CUDA Programming Guide*, [§4.1 Unified Memory](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/unified-memory.html). Full vs limited support (`concurrentManagedAccess`, Windows), page migration, and performance hints (`cudaMemAdvise`, `cudaMemPrefetchAsync`).
 4. NVIDIA Developer Blog, [*NVIDIA Grace Hopper Superchip Architecture In-Depth*](https://developer.nvidia.com/blog/nvidia-grace-hopper-superchip-architecture-in-depth/). NVLink-C2C bandwidth (900 GB/s, 7× PCIe Gen5 x16), hardware coherence, and ATS.
-5. NVIDIA Developer Blog, [*Simplifying GPU Application Development with Heterogeneous Memory Management*](https://developer.nvidia.com/blog/simplifying-gpu-application-development-with-heterogeneous-memory-management/). HMM on PCIe-connected GPUs (CUDA 12.2+).
+5. NVIDIA Developer Blog, [*Simplifying GPU Application Development with Heterogeneous Memory Management*](https://developer.nvidia.com/blog/simplifying-gpu-application-development-with-heterogeneous-memory-management/). HMM on PCIe-connected GPUs.
 6. NVIDIA, *CUDA Runtime API*, [Memory Management](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html). `cudaMallocManaged`, `cudaMemPrefetchAsync` and `cudaMemAdvise`.
 7. NVIDIA, *CUDA C++ Programming Guide*, [Atomic Functions](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#atomic-functions). Atomic scopes (`_block`, default, `_system`).
