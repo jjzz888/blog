@@ -201,7 +201,7 @@ Both live in the **same physical GPU DRAM**. What differs is the size, who can w
 
 ## Rule of thumb: what the GPU can see
 
-- CPU stack, registers and heap are invisible to the GPU (on ordinary systems; the exception is systems with HMM or ATS, such as Grace Hopper, where the GPU can read ordinary host memory).
+- CPU stack, registers and heap are invisible to the GPU (on ordinary systems; the exception is systems with HMM or ATS, such as Grace Hopper and Grace Blackwell, where the GPU can read ordinary host memory).
 - Kernel arguments are copied by value to GPU constant memory at launch.
 - Pointer arguments only work if the address they hold is GPU-accessible: `cudaMalloc`, managed memory, or pinned/mapped host memory.
 
@@ -210,8 +210,8 @@ Both live in the **same physical GPU DRAM**. What differs is the size, who can w
 - **At most 1024 threads per block** on every current NVIDIA GPU: `blockDim.x * blockDim.y * blockDim.z ≤ 1024`, with per-dimension maxima of 1024 (`x`), 1024 (`y`) and 64 (`z`). Going over makes the launch fail with `cudaErrorInvalidConfiguration`, which shows up only if you call `cudaGetLastError()`. This is why `sdata[32]` is always enough: 1024 / 32 = at most 32 warps.
 - **Resources can lower the limit.** The whole block must fit on one SM:
 	- *Registers:* at most 64K per block. With 128 registers per thread, only 512 threads fit. `__launch_bounds__` tells the compiler the block size so it keeps register use in check.
-	- *Shared memory:* 48 KB per block by default; more with an opt-in (64 KB on a T4, 163 KB on an A100, 227 KB on an H100).
-- **Threads per SM is a separate number** (1024 on a T4, 2048 on V100/A100/H100). It doesn't limit block size but sets **occupancy**: how many blocks run on an SM at once. Smaller blocks (128–256) give the scheduler more flexibility.
+	- *Shared memory:* 48 KB per block by default; more with an opt-in (64 KB on a T4, 163 KB on an A100, 227 KB on an H100 or B200).
+- **Threads per SM is a separate number** (1024 on a T4, 1536 on RTX 30/40/50-series cards, 2048 on A100/H100/B200). It doesn't limit block size but sets **occupancy**: how many blocks run on an SM at once. Smaller blocks (128–256) give the scheduler more flexibility.
 - **Check on your GPU** with `cudaGetDeviceProperties`: `maxThreadsPerBlock`, `maxThreadsDim`, `regsPerBlock`, `sharedMemPerBlock`, `maxThreadsPerMultiProcessor`.
 - **The grid is much larger:** up to 2³¹ − 1 blocks in `x` and 65,535 in `y` and `z`. A large `N` is covered with more blocks or a grid-stride loop, not bigger blocks.
 - **Recommended block size: 128–256, always a multiple of 32.** Start with 256: full warps, room for several blocks per SM (good occupancy), and enough threads to hide memory latency. Go bigger (512–1024) only when the block needs to share a lot of work through shared memory; go smaller when each thread uses many registers or a lot of shared memory. Then measure, because the best size depends on the kernel and the GPU.
@@ -304,8 +304,7 @@ if (x[i] > threshold) out[atomicAggInc(&count)] = x[i];
 - **`*out` must be zeroed before the launch** (e.g. `cudaMemset`), because the kernel only adds to it.
 - **Block size must be a multiple of 32.** With the full mask `0xFFFFFFFF`, every lane of every warp must exist and reach the shuffle. A partial last warp breaks this, and `blockDim.x/warpSize` would also round the partial warp away.
 - **Float atomics make the result order-dependent.** Blocks finish in a different order on each run, so the last bits of a float sum can change between runs. Switching to `double` makes the error smaller but still not deterministic. For bit-identical results, use integer (fixed-point) sums or a deterministic two-pass reduction.
-- **`idx` is `int` while `N` is `size_t`.** Fine for the course's `N` (8M), but `idx` overflows once `N` approaches 2³¹: even below that, `idx += gridDim.x*blockDim.x` can wrap before the `idx < N` check. Use `size_t` for `idx` with very large arrays.
-- **Use the `_sync` shuffles.** The `__shfl_*_sync` forms (with a mask) came in with CUDA 9. The old `__shfl_down` without a mask is deprecated and not available when compiling for Volta (`sm_70`) and newer.
+- **`idx` is `int` while `N` is `size_t`.** Fine for a few million elements, but `idx` overflows once `N` approaches 2³¹: even below that, `idx += gridDim.x*blockDim.x` can wrap before the `idx < N` check. Use `size_t` for `idx` with very large arrays.
 
 ## References
 
