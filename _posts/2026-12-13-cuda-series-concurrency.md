@@ -164,7 +164,7 @@ Pinning has costs:
 - **Slow allocation.** Allocating pinned memory is slow and can wait for the whole device (see [Blocking vs non-blocking streams](#blocking-vs-non-blocking-streams)). Allocate it once, up front, and reuse it rather than allocating per transfer.
 - **Less memory for the OS.** Pinned pages are taken out of the OS's pageable pool, and pinning too much slows down the rest of the system. Pin only the buffers you actually transfer.
 
-For the API details, see [Memory Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html) in the CUDA Runtime API reference. NVIDIA's [*How to Optimize Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-optimize-data-transfers-cuda-cc/) compares pageable and pinned transfers.
+For the API details, see [Memory Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__MEMORY.html) in the CUDA Runtime API reference.
 
 ## Pipelining copies and kernels
 
@@ -231,7 +231,7 @@ Within each chunk, the copy in, the kernel and the copy out are ordered because 
 
 **Choosing the numbers.** A few streams, such as 2 to 4, are usually enough to keep the copy engines and the SMs busy at once. More chunks shorten the ramp-up and ramp-down, but each chunk must still be large enough to fill the GPU and to make each call's fixed cost small.
 
-The same pattern fits any stream of independent pieces, such as the frames of a video processing pipeline. NVIDIA's [*How to Overlap Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-overlap-data-transfers-cuda-cc/) works through this pattern with measured timings.
+The same pattern fits any stream of independent pieces, such as the frames of a video processing pipeline.
 
 To run CPU code on each chunk's results as soon as they arrive, queue a host function after each chunk's copy out (see [Host functions in a stream](#host-functions-in-a-stream)).
 
@@ -576,35 +576,17 @@ for (int i = 0; i < c; i++) {                        // queue every chunk
 
 Stream order makes sure every migration happens at the right time: the kernel doesn't start until its pages have arrived, and the results don't move back until the kernel is done.
 
-**A prefetch does more work than a copy.** `cudaMemcpyAsync` only has to submit the transfer. A prefetch must also go through the pages and update their mappings in both the **CPU's and the GPU's page tables**. Some of that work runs inside the call on your CPU thread, so the call can take much longer to return than an ordinary async call. While it runs, the thread can't queue the next chunk, so the GPU may sit idle, which shows up as unexpected gaps in a profiler timeline.
+**A prefetch is more than a copy.** Besides moving the data, it has to update the page mappings on the CPU and the GPU, and part of that work can run on the calling CPU thread. So the call may take longer to return than an ordinary async call, and while it runs the thread can't queue the next chunk. Check the timeline in a profiler such as Nsight Systems: gaps between chunks are the sign. The data stays usable throughout, since a prefetch is only a performance hint: kernels and the CPU may touch the pages while they are moving.
 
-How long the call takes depends on the direction and on whether the stream is busy (still has work queued) or idle:
-
-| Prefetch | Stream | What the call does |
-|---|---|---|
-| Either direction | Busy | The driver usually hands the prefetch to a background thread, which runs it once earlier work in the stream is done. The call returns at once. |
-| CPU to GPU | Idle | The driver usually does it in the call. The call returns after the pages are unmapped from the CPU and the migration has been queued on the GPU. |
-| GPU to CPU | Idle | The driver usually does it in the call, and the call doesn't return until the whole prefetch has finished, because the CPU's page tables can't be updated asynchronously. |
-
-So, counterintuitively, a **busy stream can give better throughput**: the deferred path has some overhead of its own, but the CPU thread isn't held up and can keep queuing work. In practice:
-
-- **Queue the kernel before the prefetch** you want it to overlap with. Kernel launches return almost at once, so the kernel is already running while the prefetch call does its work.
-- **Put GPU-to-CPU prefetches in a busy stream**, for example right after the kernel that produced the data, as in step 3 above. In an idle stream they would block the CPU until the whole move is done.
-- **Don't send both directions down the same path.** If CPU-to-GPU and GPU-to-CPU prefetches are both deferred, or both done in the call, they are likely to run one after the other instead of overlapping. Prefetching to the GPU in an idle stream and back to the CPU in a busy stream lets them overlap.
-
-The simple loop above follows the second point, but not the third: once the streams have work queued, its CPU-to-GPU prefetches are deferred too. For full overlap in both directions, NVIDIA's blog post gives the prefetches to the GPU a stream of their own and synchronizes it before each one, so it is idle when they are issued, and links the streams with [events](#events).
-
-Which cases the driver defers is a heuristic that can vary from driver to driver, so check the actual timeline in a profiler such as Nsight Systems. NVIDIA's [*Maximizing Unified Memory Performance in CUDA*](https://developer.nvidia.com/blog/maximizing-unified-memory-performance-cuda/) works through these cases with profiler timelines.
+How prefetches and page faults behave also depends on the system. On systems with full Unified Memory support, such as Grace Hopper or Linux with HMM enabled, the GPU can also access ordinary `malloc` memory. See the Programming Guide's [Unified Memory](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/unified-memory.html) chapter.
 
 ## References
 
 1. NVIDIA / OLCF (Oak Ridge Leadership Computing Facility), *CUDA Training Series*, Session 7: CUDA Concurrency, and Session 10: Multithreading and CUDA Concurrency. Lecture videos: [YouTube playlist](https://youtube.com/playlist?list=PL6RdenZrxrw-zNX7uuGppWETdxt_JxdMj). Slides and recordings: [OLCF CUDA Training Series page](https://www.olcf.ornl.gov/cuda-training-series/).
 2. NVIDIA, *CUDA Programming Guide*, [§2.5 Asynchronous Execution](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html). Streams, events, synchronization, and when work can overlap.
 3. NVIDIA, *CUDA Runtime API*, [Stream Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html), [Event Management](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__EVENT.html) and [Stream synchronization behavior](https://docs.nvidia.com/cuda/cuda-runtime-api/stream-sync-behavior.html). Legacy and per-thread default streams, blocking and non-blocking streams, and implicit synchronization.
-4. NVIDIA Developer Blog, [*GPU Pro Tip: CUDA 7 Streams Simplify Concurrency*](https://developer.nvidia.com/blog/gpu-pro-tip-cuda-7-streams-simplify-concurrency/). The per-thread default stream.
-5. NVIDIA Developer Blog, [*How to Overlap Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-overlap-data-transfers-cuda-cc/). Overlapping copies and kernels with streams and pinned memory.
-6. NVIDIA Developer Blog, [*How to Optimize Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-optimize-data-transfers-cuda-cc/). Pageable vs pinned host memory and transfer bandwidth.
-7. NVIDIA Developer Blog, [*Maximizing Unified Memory Performance in CUDA*](https://developer.nvidia.com/blog/maximizing-unified-memory-performance-cuda/). Prefetch cost, deferred vs non-deferred prefetches in busy and idle streams, and overlapping prefetches with kernels.
+4. NVIDIA, *CUDA Programming Guide*, [Unified Memory](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/unified-memory.html). Managed memory, prefetching and the different levels of Unified Memory support.
+5. NVIDIA, *CUDA Programming Guide*, [Multi-GPU systems](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html). Peer access and its limits.
 
 ## Appendix: CUDA API in this note
 
