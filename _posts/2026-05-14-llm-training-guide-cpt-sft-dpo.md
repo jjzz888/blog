@@ -1,5 +1,6 @@
 ---
 layout: post
+published: false
 title: "LLM 训练参数调节指南（CPT / SFT / DPO）"
 date: 2026-05-14 00:00:00 +0800
 categories: [llm, machine-learning]
